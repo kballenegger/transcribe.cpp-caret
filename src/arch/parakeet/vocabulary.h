@@ -44,7 +44,16 @@ constexpr int   k_vocab_max_spellings     = 4096;  // caret: 256 upstream, scale
 constexpr int   k_vocab_max_term_bytes    = 128;
 constexpr int   k_vocab_max_term_tokens   = 12;
 constexpr int   k_vocab_max_span_words    = 4;
-constexpr int   k_vocab_max_candidates    = 16;
+constexpr int   k_vocab_max_candidates    = 16;    // floor; the cap grows with the transcript
+// caret: one candidate per k_vocab_words_per_candidate words above the floor,
+// up to the ceiling. A flat 16 left later names in a long dictation unchecked.
+constexpr int   k_vocab_words_per_candidate = 4;
+constexpr int   k_vocab_max_candidates_ceiling = 1024;
+inline int vocabulary_candidate_cap(int n_words) {
+    const int scaled = n_words / k_vocab_words_per_candidate;
+    return scaled < k_vocab_max_candidates ? k_vocab_max_candidates
+         : scaled > k_vocab_max_candidates_ceiling ? k_vocab_max_candidates_ceiling : scaled;
+}
 constexpr int   k_vocab_max_window_frames = 96;
 constexpr int   k_vocab_window_lead       = 4;  // frames before the span's first token
 constexpr int   k_vocab_window_tail       = 6;  // frames after its last
@@ -99,7 +108,7 @@ struct VocabularyCandidate {
 };
 
 // Spans of `words` worth rescoring, closest first, at most
-// k_vocab_max_candidates. Pure (no model access).
+// vocabulary_candidate_cap(words.size()). Pure (no model access).
 std::vector<VocabularyCandidate> find_vocabulary_candidates(const std::vector<VocabularyWord> & words,
                                                             const VocabularyBias &              bias);
 

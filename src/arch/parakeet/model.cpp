@@ -413,7 +413,7 @@ static DecodeCapture * stream_capture_sink(ParakeetSession * pc, const ParakeetM
     if (!pc->stream_vocabulary.active()) {
         return nullptr;
     }
-    constexpr int64_t k_stream_vocab_frames = 6000;  // 8 min at 80 ms
+    constexpr int64_t k_stream_vocab_frames = 12000;  // 16 min at 80 ms (caret: 8 upstream; trimming halves it, so 4-8 min were kept)
     DecodeCapture &   cap                   = pc->stream_capture;
     const size_t      joint_h               = static_cast<size_t>(pm->host_decoder.joint.joint_h);
     const int64_t     held                  = static_cast<int64_t>(cap.enc_proj.size() / std::max<size_t>(joint_h, 1));

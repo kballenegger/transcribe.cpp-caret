@@ -127,7 +127,10 @@ int main() {
             many.push_back("avatar");
         }
         const auto cs = pv::find_vocabulary_candidates(words(many), bias({ "Abattoir" }));
-        check(static_cast<int>(cs.size()) <= pv::k_vocab_max_candidates, "candidates are capped");
+        check(static_cast<int>(cs.size()) <= pv::vocabulary_candidate_cap(200), "candidates are capped");
+        check(static_cast<int>(cs.size()) == 50, "the cap grows with the transcript");
+        check(pv::vocabulary_candidate_cap(10) == pv::k_vocab_max_candidates, "short transcripts keep the floor");
+        check(pv::vocabulary_candidate_cap(1000000) == pv::k_vocab_max_candidates_ceiling, "and long ones the ceiling");
     }
 
     if (g_failures != 0) {

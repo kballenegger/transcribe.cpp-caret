@@ -407,8 +407,9 @@ std::vector<VocabularyCandidate> find_vocabulary_candidates(const std::vector<Vo
     }
     std::stable_sort(out.begin(), out.end(),
                      [](const VocabularyCandidate & x, const VocabularyCandidate & y) { return x.rank < y.rank; });
-    if (static_cast<int>(out.size()) > k_vocab_max_candidates) {
-        out.resize(static_cast<size_t>(k_vocab_max_candidates));
+    const int cap = vocabulary_candidate_cap(n_words);
+    if (static_cast<int>(out.size()) > cap) {
+        out.resize(static_cast<size_t>(cap));
     }
     return out;
 }
