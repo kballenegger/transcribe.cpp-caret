@@ -2965,6 +2965,33 @@ void rebuild_streaming_result_text(ParakeetSession * pc, const ParakeetModel * p
     pc->result_kind = TRANSCRIBE_TIMESTAMPS_TOKEN;
 }
 
+// caret: the partial result while streaming. Without a vocabulary every
+// decoded token is committed, as upstream. With one, the stable text ends
+// where vocabulary decisions are settled and shows them applied; the last
+// few words stay tentative until they settle. Decisions inside the stable
+// text are final, so stable text only grows.
+static void rebuild_streaming_preview(ParakeetSession * pc, const ParakeetModel * pm) {
+    if (!pc->stream_vocabulary.active()) {
+        rebuild_streaming_result_text(pc, pm);
+        pc->n_committed_tokens = static_cast<int>(pc->tokens.size());
+        return;
+    }
+    int                   committed_raw = 0;
+    std::vector<TdtToken> shown =
+        vocabulary_preview(pc->stream_vocabulary, pc->stream_vocab_state, pc->raw_tokens, &committed_raw);
+    pc->raw_tokens.swap(shown);
+    rebuild_streaming_result_text(pc, pm);
+    pc->raw_tokens.swap(shown);
+    const bool strip = !pc->stream_run_params.keep_special_tags;
+    int        n     = 0;
+    for (int i = 0; i < committed_raw && i < static_cast<int>(shown.size()); ++i) {
+        if (!(strip && is_strippable_special(pm->tok, shown[static_cast<size_t>(i)].id))) {
+            ++n;
+        }
+    }
+    pc->n_committed_tokens = std::min(n, static_cast<int>(pc->tokens.size()));
+}
+
 // ----- Buffered streaming (parakeet-unified-en-0.6b) -----
 //
 // Mirrors NeMo's speech_to_text_streaming_infer_rnnt.py. Variable-stride
@@ -3683,8 +3710,7 @@ transcribe_status stream_feed(transcribe_session *       session,
         }
         const bool tokens_changed = static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens;
         if (tokens_changed) {
-            rebuild_streaming_result_text(pc, pm);
-            pc->n_committed_tokens   = static_cast<int>(pc->tokens.size());
+            rebuild_streaming_preview(pc, pm);
             pc->n_committed_words    = 0;
             pc->n_committed_segments = 0;
             pc->stream_revision += 1;
@@ -3816,8 +3842,7 @@ transcribe_status stream_feed(transcribe_session *       session,
     // Rebuild the partial transcript from committed tokens.
     const bool tokens_changed = static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens;
     if (tokens_changed) {
-        rebuild_streaming_result_text(pc, pm);
-        pc->n_committed_tokens   = static_cast<int>(pc->tokens.size());
+        rebuild_streaming_preview(pc, pm);
         pc->n_committed_words    = 0;
         pc->n_committed_segments = 0;
         pc->stream_revision += 1;

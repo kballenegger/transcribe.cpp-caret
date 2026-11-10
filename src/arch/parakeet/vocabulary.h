@@ -153,9 +153,21 @@ struct VocabularyStats {
 
 struct VocabularyStreamState {
     int                             settled_words = 0;  // words before this are searched
+    // Accepted decisions, non-overlapping and final: a later candidate that
+    // overlaps one is dropped, so the preview never has to take text back.
     std::vector<VocabularyDecision> accepted;
+    // Raw-token index before which the text is settled and corrected; the
+    // preview's stable text ends here.
+    int                             committed_raw = 0;
     VocabularyStats                 during;
 };
+
+// The raw tokens with the accepted decisions spliced in, for the preview.
+// *committed is committed_raw mapped into the returned tokens.
+std::vector<TdtToken> vocabulary_preview(const VocabularyBias &        bias,
+                                         const VocabularyStreamState & state,
+                                         const std::vector<TdtToken> & raw,
+                                         int *                         committed);
 
 transcribe_status settle_vocabulary(const HostDecoderWeights &    w,
                                     const transcribe::Tokenizer & tok,

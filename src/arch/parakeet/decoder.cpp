@@ -2161,6 +2161,22 @@ int apply_vocabulary_decisions(const VocabularyBias &               bias,
     return static_cast<int>(chosen.size());
 }
 
+// Add `batch` to `chosen`, best gain first, skipping any span that
+// overlaps one already chosen (decisions already made win).
+void merge_vocabulary_decisions(std::vector<ScoredCandidate> & chosen, std::vector<ScoredCandidate> batch) {
+    std::stable_sort(batch.begin(), batch.end(),
+                     [](const ScoredCandidate & a, const ScoredCandidate & b) { return a.gain > b.gain; });
+    for (const ScoredCandidate & a : batch) {
+        bool overlaps = false;
+        for (const ScoredCandidate & b : chosen) {
+            overlaps = overlaps || (a.c.first < b.c.end && b.c.first < a.c.end);
+        }
+        if (!overlaps) {
+            chosen.push_back(a);
+        }
+    }
+}
+
 }  // namespace
 
 transcribe_status rescore_vocabulary(const HostDecoderWeights &    w,
@@ -2202,12 +2218,18 @@ transcribe_status settle_vocabulary(const HostDecoderWeights &    w,
             candidates.push_back(c);
         }
     }
+    std::vector<ScoredCandidate> batch;
     if (const transcribe_status st = score_vocabulary_candidates(w, bias, capture, n_threads, tokens, words,
-                                                                 candidates, state.accepted, state.during);
+                                                                 candidates, batch, state.during);
         st != TRANSCRIBE_OK) {
         return st;
     }
+    merge_vocabulary_decisions(state.accepted, std::move(batch));
     state.settled_words = settled;
+    state.committed_raw = std::max(state.committed_raw, static_cast<int>(limit));
+    for (const ScoredCandidate & a : state.accepted) {
+        state.committed_raw = std::max(state.committed_raw, a.c.end);
+    }
     state.during.total_us += ggml_time_us() - t_start;
     return TRANSCRIBE_OK;
 }
@@ -2229,11 +2251,13 @@ transcribe_status finish_vocabulary(const HostDecoderWeights &    w,
     const std::vector<VocabularyCandidate> candidates = find_vocabulary_candidates(slice, bias);
     VocabularyStats                   at_end;
     std::vector<ScoredCandidate>      accepted = state.accepted;
+    std::vector<ScoredCandidate>      tail;
     if (const transcribe_status st =
-            score_vocabulary_candidates(w, bias, capture, n_threads, tokens, words, candidates, accepted, at_end);
+            score_vocabulary_candidates(w, bias, capture, n_threads, tokens, words, candidates, tail, at_end);
         st != TRANSCRIBE_OK) {
         return st;
     }
+    merge_vocabulary_decisions(accepted, std::move(tail));
     const int replaced = accepted.empty() ? 0 : apply_vocabulary_decisions(bias, accepted, tokens);
     log_msg(TRANSCRIBE_LOG_LEVEL_INFO,
             "parakeet vocabulary: %d candidates (%d during the stream), %d scored, %d replaced, "
@@ -2244,6 +2268,24 @@ transcribe_status finish_vocabulary(const HostDecoderWeights &    w,
             (ggml_time_us() - t_start) / 1000.0, state.during.total_us / 1000.0);
     state = VocabularyStreamState{};
     return TRANSCRIBE_OK;
+}
+
+std::vector<TdtToken> vocabulary_preview(const VocabularyBias &        bias,
+                                         const VocabularyStreamState & state,
+                                         const std::vector<TdtToken> & raw,
+                                         int *                         committed) {
+    std::vector<TdtToken> out = raw;
+    int                   at  = std::min<int>(state.committed_raw, static_cast<int>(raw.size()));
+    for (const ScoredCandidate & a : state.accepted) {
+        if (a.c.end <= at) {
+            at += static_cast<int>(bias.terms[static_cast<size_t>(a.c.term)].ids.size()) - (a.c.end - a.c.first);
+        }
+    }
+    if (!state.accepted.empty()) {
+        apply_vocabulary_decisions(bias, state.accepted, out);
+    }
+    *committed = at;
+    return out;
 }
 
 }  // namespace transcribe::parakeet
