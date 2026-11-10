@@ -39,8 +39,8 @@ class Tokenizer;
 
 namespace transcribe::parakeet {
 
-constexpr int   k_vocab_max_terms         = 64;
-constexpr int   k_vocab_max_spellings     = 256;
+constexpr int   k_vocab_max_terms         = 256;  // caret: 64 upstream; a user glossary plus a shared one can pass 64
+constexpr int   k_vocab_max_spellings     = 1024;  // caret: 256 upstream, scaled with the term cap
 constexpr int   k_vocab_max_term_bytes    = 128;
 constexpr int   k_vocab_max_term_tokens   = 12;
 constexpr int   k_vocab_max_span_words    = 4;

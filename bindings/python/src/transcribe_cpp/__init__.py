@@ -105,6 +105,7 @@ __all__ = [
     "MoonshineStreamingOptions",
     "ParakeetStreamOptions",
     "ParakeetBufferedStreamOptions",
+    "ParakeetVocabularyOptions",
     "SortformerDiarizeOptions",
     "VoxtralRealtimeStreamOptions",
     "Backend",
@@ -905,6 +906,71 @@ class WhisperRunOptions(FamilyExtension):
             ext.max_initial_timestamp = self.max_initial_timestamp
 
 
+class _ParakeetVocabularyExt(ctypes.Structure):
+    # Mirrors struct transcribe_parakeet_vocabulary_ext in
+    # include/transcribe/parakeet.h. Hand-written because _generated.py
+    # predates the vocabulary fork.
+    _fields_ = [("ext", _generated.transcribe_ext), ("boost", ctypes.c_float),
+                ("sounds_like", ctypes.POINTER(ctypes.c_char_p)),
+                ("sounds_like_term", ctypes.POINTER(ctypes.c_int32)),
+                ("n_sounds_like", ctypes.c_int32)]
+
+
+class ParakeetVocabularyOptions(FamilyExtension):
+    """Parakeet vocabulary rescoring options (run slot).
+
+    ``sounds_like`` maps a vocabulary term to spellings the transcript may show
+    instead of it, e.g. ``{"Klaw": ["claw"]}``. Terms under five letters are
+    only matched through these spellings. Every key must be one of the terms
+    passed as ``vocabulary=`` in the same call. ``boost`` is nats per term
+    piece; None keeps the family default, 0 turns rescoring off.
+
+    With stream(), pass it as ``run_family=`` (``family=`` is the stream
+    slot)."""
+
+    _slot = "run"
+    _kind = _generated.TRANSCRIBE_EXT_KIND_PARAKEET_VOCABULARY if hasattr(
+        _generated, "TRANSCRIBE_EXT_KIND_PARAKEET_VOCABULARY") else 0x42564B50
+    _struct = _ParakeetVocabularyExt
+    _init = "transcribe_parakeet_vocabulary_ext_init"
+
+    def __init__(self, *, boost: float | None = None,
+                 sounds_like: "dict[str, Sequence[str]] | None" = None):
+        self.boost = boost
+        self.sounds_like = dict(sounds_like or {})
+        self._terms: list = []
+
+    def _bind_terms(self, vocabulary) -> None:
+        self._terms = list(vocabulary or [])
+
+    def _build(self):
+        fn = getattr(_lib, self._init)
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(_ParakeetVocabularyExt)]
+        return super()._build()
+
+    def _apply(self, ext) -> None:
+        if self.boost is not None:
+            ext.boost = float(self.boost)
+        index = {t: i for i, t in enumerate(self._terms)}
+        spellings, owners = [], []
+        for term, alts in self.sounds_like.items():
+            if term not in index:
+                raise InvalidArgument(f"sounds_like term {term!r} is not in vocabulary")
+            if isinstance(alts, (str, bytes)):
+                raise InvalidArgument(f"sounds_like[{term!r}] must be a list of spellings")
+            for alt in alts:
+                spellings.append(_cstr(alt, "sounds_like"))
+                owners.append(index[term])
+        if spellings:
+            arr = (ctypes.c_char_p * len(spellings))(*spellings)
+            own = (ctypes.c_int32 * len(owners))(*owners)
+            ext.sounds_like = ctypes.cast(arr, ctypes.POINTER(ctypes.c_char_p))
+            ext.sounds_like_term = ctypes.cast(own, ctypes.POINTER(ctypes.c_int32))
+            ext.n_sounds_like = len(spellings)
+            ext._keepalive = (arr, own, spellings)
+
+
 class MoonshineStreamingOptions(FamilyExtension):
     """Moonshine-streaming stream-extension options (stream slot)."""
 
@@ -1563,6 +1629,8 @@ class Session(_SessionBase):
         with self._model._exclusive(
                 "run", busy="a stream is active on this model; "
                             "finish or drop it before run()"):
+            if isinstance(family, ParakeetVocabularyOptions):
+                family._bind_terms(vocabulary)
             self._attach_family(family, "run", params)
             h = self._h  # captured under the lock; close() defers its free
             try:
@@ -1632,6 +1700,8 @@ class Session(_SessionBase):
         with self._model._exclusive(
                 "run_batch", busy="a stream is active on this model; "
                                   "finish or drop it before run_batch()"):
+            if isinstance(family, ParakeetVocabularyOptions):
+                family._bind_terms(vocabulary)
             self._attach_family(family, "run", params)
             h = self._h  # captured under the lock; close() defers its free
             batch_abort = None
@@ -1686,7 +1756,8 @@ class Session(_SessionBase):
                stable_prefix_agreement_n: int = 0,
                family: FamilyExtension | None = None,
                vocabulary: Sequence[str] | None = None,
-               prompt: str | None = None) -> Stream:
+               prompt: str | None = None,
+               run_family: FamilyExtension | None = None) -> Stream:
         """Begin streaming on this session and return a Stream to feed audio to.
 
         Requires a model whose capabilities advertise ``supports_streaming``;
@@ -1711,6 +1782,9 @@ class Session(_SessionBase):
         with self._model._exclusive(
                 "stream_begin", busy="a stream is already active on this model"):
             self._attach_family(family, "stream", sp)
+            if isinstance(run_family, ParakeetVocabularyOptions):
+                run_family._bind_terms(vocabulary)
+            self._attach_family(run_family, "run", run_params)
             h = self._h
             _check(
                 _lib.transcribe_stream_begin(h, _byref(run_params), _byref(sp)),
