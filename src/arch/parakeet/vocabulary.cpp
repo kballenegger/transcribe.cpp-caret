@@ -299,6 +299,16 @@ std::vector<VocabularyCandidate> find_vocabulary_candidates(const std::vector<Vo
     }
     const int n_words = static_cast<int>(words.size());
 
+    // Spellings indexed by term, so ranking a span against a term reads only
+    // that term's spellings (caret: upstream scanned every spelling for every
+    // term, which grows with terms x spellings).
+    std::vector<std::vector<const std::string *>> spellings_of(bias.terms.size());
+    for (const VocabularySpelling & s : bias.spellings) {
+        if (s.term >= 0 && s.term < static_cast<int>(spellings_of.size())) {
+            spellings_of[static_cast<size_t>(s.term)].push_back(&s.letters);
+        }
+    }
+
     // Whether words [a, a + n) form a span: every word has a core with no
     // address punctuation in it ("opencode.ai", "a/b", "kit@x" are typed
     // names, not misheard ones) and only the last may carry trailing
@@ -323,8 +333,8 @@ std::vector<VocabularyCandidate> find_vocabulary_candidates(const std::vector<Vo
     // How close the span's letters are to term t (lower is closer), or -1.
     auto rank_of = [&](const std::string & letters, int t) -> float {
         const VocabularyTerm & term = bias.terms[static_cast<size_t>(t)];
-        for (const VocabularySpelling & s : bias.spellings) {
-            if (s.term == t && s.letters == letters) {
+        for (const std::string * spelled : spellings_of[static_cast<size_t>(t)]) {
+            if (*spelled == letters) {
                 return 0.0f;
             }
         }
