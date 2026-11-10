@@ -396,6 +396,7 @@ static transcribe_status begin_stream_vocabulary(ParakeetSession *             p
                                                  const ParakeetModel *         pm,
                                                  const transcribe_run_params * run_params) {
     pc->stream_capture.clear();
+    pc->stream_vocab_state       = VocabularyStreamState{};
     pc->stream_vocabulary        = VocabularyBias{};
     pc->stream_run_params.family = nullptr;
     if (pm->host_decoder.head_kind == HostHeadKind::CTC) {
@@ -445,8 +446,9 @@ static transcribe_status finish_stream_vocabulary(ParakeetSession * pc, const Pa
     for (const auto & t : pc->raw_tokens) {
         ids_before.push_back(t.id);
     }
-    const transcribe_status st = rescore_vocabulary(pm->host_decoder, pm->tok, pc->stream_vocabulary,
-                                                    pc->stream_capture, pc->n_threads, pc->raw_tokens);
+    const transcribe_status st = finish_vocabulary(pm->host_decoder, pm->tok, pc->stream_vocabulary,
+                                                   pc->stream_capture, pc->n_threads, pc->raw_tokens,
+                                                   pc->stream_vocab_state);
     if (st != TRANSCRIBE_OK) {
         return st;
     }
@@ -462,6 +464,16 @@ static transcribe_status finish_stream_vocabulary(ParakeetSession * pc, const Pa
     }
     pc->stream_capture.clear();
     return TRANSCRIBE_OK;
+}
+
+// caret: score candidates in text that has settled, after each fed chunk, so
+// finalize only has the tail left to score.
+static transcribe_status settle_stream_vocabulary(ParakeetSession * pc, const ParakeetModel * pm) {
+    if (!pc->stream_vocabulary.active() || pc->stream_capture.enc_proj.empty()) {
+        return TRANSCRIBE_OK;
+    }
+    return settle_vocabulary(pm->host_decoder, pm->tok, pc->stream_vocabulary, pc->stream_capture, pc->n_threads,
+                             pc->raw_tokens, pc->stream_vocab_state);
 }
 
 namespace {
@@ -3664,6 +3676,11 @@ transcribe_status stream_feed(transcribe_session *       session,
             }
             emitted = true;
         }
+        if (static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens) {
+            if (const transcribe_status st = settle_stream_vocabulary(pc, pm); st != TRANSCRIBE_OK) {
+                return st;
+            }
+        }
         const bool tokens_changed = static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens;
         if (tokens_changed) {
             rebuild_streaming_result_text(pc, pm);
@@ -3791,6 +3808,11 @@ transcribe_status stream_feed(transcribe_session *       session,
         pc->t_encode_us += ggml_time_us() - t_enc_start;
     }
 
+    if (static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens) {
+        if (const transcribe_status st = settle_stream_vocabulary(pc, pm); st != TRANSCRIBE_OK) {
+            return st;
+        }
+    }
     // Rebuild the partial transcript from committed tokens.
     const bool tokens_changed = static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens;
     if (tokens_changed) {

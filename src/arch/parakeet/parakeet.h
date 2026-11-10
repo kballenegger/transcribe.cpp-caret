@@ -341,6 +341,7 @@ struct ParakeetSession final : public transcribe_session {
     // stream_capture_sink in model.cpp).
     VocabularyBias        stream_vocabulary;
     DecodeCapture         stream_capture;
+    VocabularyStreamState stream_vocab_state;  // caret: decisions made while streaming
     // Convert from cumulative samples so odd feed sizes do not lose fractions.
     int64_t               stream_audio_input_samples = 0;
 

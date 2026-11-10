@@ -125,4 +125,54 @@ std::string vocabulary_skeleton(const std::string & letters);
 
 int vocabulary_edit_distance(const std::string & a, const std::string & b);
 
+
+// --- caret: rescoring while a stream runs --------------------------------
+//
+// A span is settled once k_vocab_settle_margin_words complete words follow
+// it: the margin is wider than the longest span, and the words after it fix
+// the span's audio window. settle_vocabulary scores candidates that start in
+// newly settled text after each fed chunk and keeps the accepted ones;
+// tokens are not touched until finish_vocabulary, which scores only the
+// tail, then resolves overlaps and splices every accepted term. Release
+// waits on the tail alone.
+constexpr int k_vocab_settle_margin_words = 5;
+
+struct VocabularyDecision {
+    VocabularyCandidate c;
+    double              gain = 0.0;
+};
+
+struct VocabularyStats {
+    int     candidates    = 0;
+    int     scored        = 0;
+    int64_t joint_columns = 0;
+    int64_t replay_us     = 0;
+    int64_t score_us      = 0;
+    int64_t total_us      = 0;
+};
+
+struct VocabularyStreamState {
+    int                             settled_words = 0;  // words before this are searched
+    std::vector<VocabularyDecision> accepted;
+    VocabularyStats                 during;
+};
+
+transcribe_status settle_vocabulary(const HostDecoderWeights &    w,
+                                    const transcribe::Tokenizer & tok,
+                                    const VocabularyBias &        bias,
+                                    const DecodeCapture &         capture,
+                                    int                           n_threads,
+                                    const std::vector<TdtToken> & tokens,
+                                    VocabularyStreamState &       state);
+
+// Scores the words after state.settled_words, applies every accepted term
+// to `tokens`, and resets `state`. With a fresh state this is the whole
+// rescoring pass (what rescore_vocabulary does).
+transcribe_status finish_vocabulary(const HostDecoderWeights &    w,
+                                    const transcribe::Tokenizer & tok,
+                                    const VocabularyBias &        bias,
+                                    const DecodeCapture &         capture,
+                                    int                           n_threads,
+                                    std::vector<TdtToken> &       tokens,
+                                    VocabularyStreamState &       state);
 }  // namespace transcribe::parakeet

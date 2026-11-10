@@ -1960,40 +1960,35 @@ struct WindowScorer {
     }
 };
 
-struct ScoredCandidate {
-    VocabularyCandidate c;
-    double              gain = 0.0;
-};
+using ScoredCandidate = VocabularyDecision;
 
-}  // namespace
-
-transcribe_status rescore_vocabulary(const HostDecoderWeights &    w,
-                                     const transcribe::Tokenizer & tok,
-                                     const VocabularyBias &        bias,
-                                     const DecodeCapture &         capture,
-                                     int                           n_threads,
-                                     std::vector<TdtToken> &       tokens) {
+// Score `candidates` against the audio and append the ones whose term wins
+// to `accepted`. Candidates outside the captured frames, or before the
+// first retained checkpoint, are skipped.
+transcribe_status score_vocabulary_candidates(const HostDecoderWeights &              w,
+                                              const VocabularyBias &                  bias,
+                                              const DecodeCapture &                   capture,
+                                              int                                     n_threads,
+                                              const std::vector<TdtToken> &           tokens,
+                                              const std::vector<VocabularyWord> &     words,
+                                              const std::vector<VocabularyCandidate> & candidates,
+                                              std::vector<ScoredCandidate> &          accepted,
+                                              VocabularyStats &                       stats) {
     const int64_t joint_h  = w.joint.joint_h;
     const int     n_frames = joint_h > 0 ? static_cast<int>(capture.enc_proj.size() / static_cast<size_t>(joint_h)) : 0;
-    if (!bias.active() || tokens.empty() || n_frames <= 0 || capture.checkpoints.empty() ||
-        w.head_kind == HostHeadKind::CTC) {
+    stats.candidates += static_cast<int>(candidates.size());
+    if (candidates.empty() || n_frames <= 0 || capture.checkpoints.empty()) {
         return TRANSCRIBE_OK;
     }
-    const float *                          enc_proj             = capture.enc_proj.data();
-    const int64_t                          enc_proj_first_frame = capture.enc_proj_first_frame;
-    const int64_t                          t_start              = ggml_time_us();
-    const std::vector<VocabularyWord>      words                = vocabulary_words(tok, tokens);
-    const std::vector<VocabularyCandidate> candidates           = find_vocabulary_candidates(words, bias);
-    if (candidates.empty()) {
-        return TRANSCRIBE_OK;
-    }
+    const float * enc_proj             = capture.enc_proj.data();
+    const int64_t enc_proj_first_frame = capture.enc_proj_first_frame;
+    const int64_t t_start              = ggml_time_us();
 
     PredGraph pg;
     build_pred_graph(pg, w.predictor, resolve_decode_threads(n_threads));
     if (!pg.ready) {
         return TRANSCRIBE_ERR_BACKEND;
     }
-
     // Predictor state before each candidate's first token: the decoder's
     // nearest checkpoint at or before it, stepped through the tokens in
     // between (the same lazy state machine as the decoders). A candidate
@@ -2031,11 +2026,8 @@ transcribe_status rescore_vocabulary(const HostDecoderWeights &    w,
         }
     }
 
-    const int64_t                t_replayed = ggml_time_us();
+    stats.replay_us += ggml_time_us() - t_start;
     const int64_t                last_frame = enc_proj_first_frame + n_frames - 1;
-    std::vector<ScoredCandidate> accepted;
-    int64_t                      joint_columns = 0;
-    int                          scored        = 0;
     for (const VocabularyCandidate & c : candidates) {
         const TdtToken & first = tokens[static_cast<size_t>(c.first)];
         const TdtToken & lastk = tokens[static_cast<size_t>(c.end - 1)];
@@ -2089,8 +2081,8 @@ transcribe_status rescore_vocabulary(const HostDecoderWeights &    w,
             !scorer.score(snapshots[snap], term.ids, next_id, heard_lp - boost, term_lp)) {
             return TRANSCRIBE_ERR_BACKEND;
         }
-        joint_columns += scorer.joint_columns;
-        ++scored;
+        stats.joint_columns += scorer.joint_columns;
+        ++stats.scored;
         const double gain = term_lp + boost - heard_lp;
         std::string  span;
         for (const VocabularyWord & word : words) {
@@ -2107,6 +2099,16 @@ transcribe_status rescore_vocabulary(const HostDecoderWeights &    w,
         }
     }
 
+    stats.score_us += ggml_time_us() - t_start;
+    return TRANSCRIBE_OK;
+}
+
+// Resolve overlaps (best gain first) and splice the chosen terms into
+// `tokens`. Returns how many spans were replaced.
+int apply_vocabulary_decisions(const VocabularyBias &               bias,
+                               const std::vector<ScoredCandidate> & accepted_in,
+                               std::vector<TdtToken> &              tokens) {
+    std::vector<ScoredCandidate> accepted = accepted_in;
     // Best gain first; overlapping spans give way.
     std::stable_sort(accepted.begin(), accepted.end(),
                      [](const ScoredCandidate & a, const ScoredCandidate & b) { return a.gain > b.gain; });
@@ -2156,11 +2158,91 @@ transcribe_status rescore_vocabulary(const HostDecoderWeights &    w,
         tokens.swap(out);
     }
 
+    return static_cast<int>(chosen.size());
+}
+
+}  // namespace
+
+transcribe_status rescore_vocabulary(const HostDecoderWeights &    w,
+                                     const transcribe::Tokenizer & tok,
+                                     const VocabularyBias &        bias,
+                                     const DecodeCapture &         capture,
+                                     int                           n_threads,
+                                     std::vector<TdtToken> &       tokens) {
+    VocabularyStreamState state;
+    return finish_vocabulary(w, tok, bias, capture, n_threads, tokens, state);
+}
+
+transcribe_status settle_vocabulary(const HostDecoderWeights &    w,
+                                    const transcribe::Tokenizer & tok,
+                                    const VocabularyBias &        bias,
+                                    const DecodeCapture &         capture,
+                                    int                           n_threads,
+                                    const std::vector<TdtToken> & tokens,
+                                    VocabularyStreamState &       state) {
+    if (!bias.active() || tokens.empty() || w.head_kind == HostHeadKind::CTC) {
+        return TRANSCRIBE_OK;
+    }
+    const std::vector<VocabularyWord> words   = vocabulary_words(tok, tokens);
+    const int                         n_words = static_cast<int>(words.size());
+    const int                         settled = n_words - k_vocab_settle_margin_words;
+    if (settled <= state.settled_words) {
+        return TRANSCRIBE_OK;
+    }
+    const int64_t t_start = ggml_time_us();
+    // Every span starting in [settled_words, settled) is complete: the
+    // margin is wider than the longest span, and the words after it fix the
+    // span's audio window. Spans may run past `settled`, so search to the end
+    // and keep only those that start before it.
+    const std::vector<VocabularyWord> slice(words.begin() + state.settled_words, words.end());
+    const int32_t                     limit = words[static_cast<size_t>(settled)].first;
+    std::vector<VocabularyCandidate>  candidates;
+    for (const VocabularyCandidate & c : find_vocabulary_candidates(slice, bias)) {
+        if (c.first < limit) {
+            candidates.push_back(c);
+        }
+    }
+    if (const transcribe_status st = score_vocabulary_candidates(w, bias, capture, n_threads, tokens, words,
+                                                                 candidates, state.accepted, state.during);
+        st != TRANSCRIBE_OK) {
+        return st;
+    }
+    state.settled_words = settled;
+    state.during.total_us += ggml_time_us() - t_start;
+    return TRANSCRIBE_OK;
+}
+
+transcribe_status finish_vocabulary(const HostDecoderWeights &    w,
+                                    const transcribe::Tokenizer & tok,
+                                    const VocabularyBias &        bias,
+                                    const DecodeCapture &         capture,
+                                    int                           n_threads,
+                                    std::vector<TdtToken> &       tokens,
+                                    VocabularyStreamState &       state) {
+    if (!bias.active() || tokens.empty() || w.head_kind == HostHeadKind::CTC) {
+        return TRANSCRIBE_OK;
+    }
+    const int64_t                     t_start = ggml_time_us();
+    const std::vector<VocabularyWord> words   = vocabulary_words(tok, tokens);
+    const int                         from    = std::min<int>(state.settled_words, static_cast<int>(words.size()));
+    const std::vector<VocabularyWord> slice(words.begin() + from, words.end());
+    const std::vector<VocabularyCandidate> candidates = find_vocabulary_candidates(slice, bias);
+    VocabularyStats                   at_end;
+    std::vector<ScoredCandidate>      accepted = state.accepted;
+    if (const transcribe_status st =
+            score_vocabulary_candidates(w, bias, capture, n_threads, tokens, words, candidates, accepted, at_end);
+        st != TRANSCRIBE_OK) {
+        return st;
+    }
+    const int replaced = accepted.empty() ? 0 : apply_vocabulary_decisions(bias, accepted, tokens);
     log_msg(TRANSCRIBE_LOG_LEVEL_INFO,
-            "parakeet vocabulary: %d candidates, %d scored, %d replaced, %lld joint columns, %.1f ms (replay %.1f ms)",
-            static_cast<int>(candidates.size()), scored, static_cast<int>(chosen.size()),
-            static_cast<long long>(joint_columns), (ggml_time_us() - t_start) / 1000.0,
-            (t_replayed - t_start) / 1000.0);
+            "parakeet vocabulary: %d candidates (%d during the stream), %d scored, %d replaced, "
+            "%lld joint columns, %.1f ms at finalize, %.1f ms during the stream",
+            state.during.candidates + at_end.candidates, state.during.candidates,
+            state.during.scored + at_end.scored, replaced,
+            static_cast<long long>(state.during.joint_columns + at_end.joint_columns),
+            (ggml_time_us() - t_start) / 1000.0, state.during.total_us / 1000.0);
+    state = VocabularyStreamState{};
     return TRANSCRIBE_OK;
 }
 
