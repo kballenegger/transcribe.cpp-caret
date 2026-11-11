@@ -30,7 +30,9 @@
 #include "transcribe.h"
 
 #include <cstdint>
+#include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace transcribe {
@@ -128,13 +130,14 @@ int vocabulary_edit_distance(const std::string & a, const std::string & b);
 
 // --- caret: rescoring while a stream runs --------------------------------
 //
-// A span is settled once k_vocab_settle_margin_words complete words follow
-// it: the margin is wider than the longest span, and the words after it fix
-// the span's audio window. settle_vocabulary scores candidates that start in
-// newly settled text after each fed chunk and keeps the accepted ones;
-// tokens are not touched until finish_vocabulary, which scores only the
-// tail, then resolves overlaps and splices every accepted term. Release
-// waits on the tail alone.
+// A span is decided as soon as its words are complete and one word follows
+// (that word fixes the span's audio window). Decisions start out pending:
+// the preview shows them at once, and a later, better overlapping span can
+// still replace them. A decision locks when its text enters the preview's
+// stable part, k_vocab_settle_margin_words words back: by then no new span
+// can reach it (the margin is wider than the longest span), so stable text
+// only grows. finish_vocabulary scores the tail and applies everything with
+// the same best-gain-first overlap rule. Tokens are not touched until then.
 constexpr int k_vocab_settle_margin_words = 5;
 
 struct VocabularyDecision {
@@ -152,18 +155,18 @@ struct VocabularyStats {
 };
 
 struct VocabularyStreamState {
-    int                             settled_words = 0;  // words before this are searched
-    // Accepted decisions, non-overlapping and final: a later candidate that
-    // overlaps one is dropped, so the preview never has to take text back.
-    std::vector<VocabularyDecision> accepted;
-    // Raw-token index before which the text is settled and corrected; the
-    // preview's stable text ends here.
-    int                             committed_raw = 0;
-    VocabularyStats                 during;
+    int                                          searched_words = 0;  // spans ending before this word were searched
+    std::set<std::tuple<int, int, int>>          scored;              // (first, end, term) already scored
+    std::vector<VocabularyDecision>              pending;             // accepted, not yet in stable text
+    std::vector<VocabularyDecision>              accepted;            // locked: in stable text, non-overlapping
+    int                                          settled_words = 0;   // words before this are locked
+    // Raw-token index before which the text is stable and corrected.
+    int                                          committed_raw = 0;
+    VocabularyStats                              during;
 };
 
-// The raw tokens with the accepted decisions spliced in, for the preview.
-// *committed is committed_raw mapped into the returned tokens.
+// The raw tokens with locked and pending decisions spliced in, for the
+// preview. *committed is committed_raw mapped into the returned tokens.
 std::vector<TdtToken> vocabulary_preview(const VocabularyBias &        bias,
                                          const VocabularyStreamState & state,
                                          const std::vector<TdtToken> & raw,

@@ -342,6 +342,11 @@ struct ParakeetSession final : public transcribe_session {
     VocabularyBias        stream_vocabulary;
     DecodeCapture         stream_capture;
     VocabularyStreamState stream_vocab_state;  // caret: decisions made while streaming
+    // caret: tokens decoded from the right-context frames of the last chunk,
+    // from a copy of the decoder state. Preview only (tentative text); the
+    // next chunk decodes those frames for real.
+    std::vector<TdtToken> stream_lookahead;
+    bool                  stream_preview_dirty = false;
     // Convert from cumulative samples so odd feed sizes do not lose fractions.
     int64_t               stream_audio_input_samples = 0;
 

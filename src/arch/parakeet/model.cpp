@@ -396,6 +396,8 @@ static transcribe_status begin_stream_vocabulary(ParakeetSession *             p
                                                  const ParakeetModel *         pm,
                                                  const transcribe_run_params * run_params) {
     pc->stream_capture.clear();
+    pc->stream_lookahead.clear();
+    pc->stream_preview_dirty     = false;
     pc->stream_vocab_state       = VocabularyStreamState{};
     pc->stream_vocabulary        = VocabularyBias{};
     pc->stream_run_params.family = nullptr;
@@ -2965,20 +2967,21 @@ void rebuild_streaming_result_text(ParakeetSession * pc, const ParakeetModel * p
     pc->result_kind = TRANSCRIBE_TIMESTAMPS_TOKEN;
 }
 
-// caret: the partial result while streaming. Without a vocabulary every
-// decoded token is committed, as upstream. With one, the stable text ends
-// where vocabulary decisions are settled and shows them applied; the last
-// few words stay tentative until they settle. Decisions inside the stable
-// text are final, so stable text only grows.
+// caret: the partial result while streaming. Committed (stable) text is
+// every decoded token without a vocabulary, as upstream; with one it ends
+// where vocabulary decisions lock, and the words after it are tentative.
+// Decided corrections show everywhere, pending ones included. The lookahead
+// tokens decoded from the right-context frames follow as tentative text.
+// Stable text only grows.
 static void rebuild_streaming_preview(ParakeetSession * pc, const ParakeetModel * pm) {
-    if (!pc->stream_vocabulary.active()) {
-        rebuild_streaming_result_text(pc, pm);
-        pc->n_committed_tokens = static_cast<int>(pc->tokens.size());
-        return;
+    int                   committed_raw = static_cast<int>(pc->raw_tokens.size());
+    std::vector<TdtToken> shown;
+    if (pc->stream_vocabulary.active()) {
+        shown = vocabulary_preview(pc->stream_vocabulary, pc->stream_vocab_state, pc->raw_tokens, &committed_raw);
+    } else {
+        shown = pc->raw_tokens;
     }
-    int                   committed_raw = 0;
-    std::vector<TdtToken> shown =
-        vocabulary_preview(pc->stream_vocabulary, pc->stream_vocab_state, pc->raw_tokens, &committed_raw);
+    shown.insert(shown.end(), pc->stream_lookahead.begin(), pc->stream_lookahead.end());
     pc->raw_tokens.swap(shown);
     rebuild_streaming_result_text(pc, pm);
     pc->raw_tokens.swap(shown);
@@ -2989,7 +2992,8 @@ static void rebuild_streaming_preview(ParakeetSession * pc, const ParakeetModel 
             ++n;
         }
     }
-    pc->n_committed_tokens = std::min(n, static_cast<int>(pc->tokens.size()));
+    pc->n_committed_tokens   = std::min(n, static_cast<int>(pc->tokens.size()));
+    pc->stream_preview_dirty = false;
 }
 
 // ----- Buffered streaming (parakeet-unified-en-0.6b) -----
@@ -3312,6 +3316,34 @@ transcribe_status emit_buffered_chunk(ParakeetSession * pc,
         return st;
     }
     pc->t_decode_us += ggml_time_us() - t_dec_start;
+
+    // caret: decode the right-context frames too, from a copy of the decoder
+    // state, so the preview shows words up to the audio received rather than
+    // a chunk behind it. Throwaway: the next chunk decodes them for real.
+    {
+        std::vector<TdtToken> lookahead;
+        const int             T_ahead = is_last_chunk ? 0 : T_chunk_avail - T_to_decode;
+        if (T_ahead > 0) {
+            LstmState state = pc->stream_dec_state.lstm_state;
+            int       last  = pc->stream_dec_state.prev_token_id;
+            if (const transcribe_status st = decode_rnnt_greedy_streaming(
+                    pm->host_decoder, enc_chunk + static_cast<size_t>(T_to_decode) * static_cast<size_t>(d_enc),
+                    T_ahead, d_enc, state, last,
+                    static_cast<int>(pc->stream_dec_state.frame_offset) + T_to_decode, pc->n_threads, lookahead,
+                    nullptr);
+                st != TRANSCRIBE_OK) {
+                return st;
+            }
+        }
+        bool same = lookahead.size() == pc->stream_lookahead.size();
+        for (size_t i = 0; same && i < lookahead.size(); ++i) {
+            same = lookahead[i].id == pc->stream_lookahead[i].id;
+        }
+        if (!same) {
+            pc->stream_preview_dirty = true;
+        }
+        pc->stream_lookahead.swap(lookahead);
+    }
 
     pc->stream_dec_state.frame_offset += T_to_decode;
     advance_cursor();
@@ -3708,7 +3740,8 @@ transcribe_status stream_feed(transcribe_session *       session,
                 return st;
             }
         }
-        const bool tokens_changed = static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens;
+        const bool tokens_changed =
+            static_cast<int>(pc->raw_tokens.size()) != prev_n_tokens || pc->stream_preview_dirty;
         if (tokens_changed) {
             rebuild_streaming_preview(pc, pm);
             pc->n_committed_words    = 0;
