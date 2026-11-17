@@ -127,6 +127,11 @@ TRANSCRIBE_API void transcribe_parakeet_buffered_stream_ext_init(struct transcri
  *   sounds_like  Optional spellings a transcript may show instead of a
  *                term; sounds_like_term[i] is the index of the
  *                vocabulary entry that sounds_like[i] belongs to.
+ *   spelling_boost  Nats per piece used instead of `boost` when the span
+ *                is exactly one of the term's sounds_like spellings (the
+ *                caller has said that spelling is a mishearing). < 0 uses
+ *                `boost`. caret extension; fills the struct's padding, so
+ *                the size is unchanged.
  */
 struct transcribe_parakeet_vocabulary_ext {
     struct transcribe_ext ext;
@@ -134,9 +139,11 @@ struct transcribe_parakeet_vocabulary_ext {
     const char * const *  sounds_like;
     const int32_t *       sounds_like_term;
     int32_t               n_sounds_like;
+    float                 spelling_boost;
 };
 
-/* Fills ext.size/kind, boost = -1 (family default), and no spellings. */
+/* Fills ext.size/kind, boost = -1 (family default), spelling_boost = -1
+ * (same as boost), and no spellings. */
 TRANSCRIBE_API void transcribe_parakeet_vocabulary_ext_init(struct transcribe_parakeet_vocabulary_ext * ext);
 
 #ifdef __cplusplus

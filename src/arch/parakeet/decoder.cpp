@@ -2076,7 +2076,10 @@ transcribe_status score_vocabulary_candidates(const HostDecoderWeights &        
         double       heard_lp = 0.0;
         double       term_lp  = 0.0;
         const auto & term     = bias.terms[static_cast<size_t>(c.term)];
-        const double boost    = static_cast<double>(bias.boost) * static_cast<double>(term.ids.size());
+        // A span that is exactly a listed spelling (rank 0) gets the
+        // spelling boost: the caller said that spelling is a mishearing.
+        const float  per_piece = c.rank == 0.0f ? bias.spelling_boost : bias.boost;
+        const double boost     = static_cast<double>(per_piece) * static_cast<double>(term.ids.size());
         if (!scorer.score(snapshots[snap], heard, next_id, k_neg_inf, heard_lp) ||
             !scorer.score(snapshots[snap], term.ids, next_id, heard_lp - boost, term_lp)) {
             return TRANSCRIBE_ERR_BACKEND;

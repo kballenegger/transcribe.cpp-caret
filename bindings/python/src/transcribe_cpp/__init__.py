@@ -913,17 +913,20 @@ class _ParakeetVocabularyExt(ctypes.Structure):
     _fields_ = [("ext", _generated.transcribe_ext), ("boost", ctypes.c_float),
                 ("sounds_like", ctypes.POINTER(ctypes.c_char_p)),
                 ("sounds_like_term", ctypes.POINTER(ctypes.c_int32)),
-                ("n_sounds_like", ctypes.c_int32)]
+                ("n_sounds_like", ctypes.c_int32),
+                ("spelling_boost", ctypes.c_float)]
 
 
 class ParakeetVocabularyOptions(FamilyExtension):
     """Parakeet vocabulary rescoring options (run slot).
 
     ``sounds_like`` maps a vocabulary term to spellings the transcript may show
-    instead of it, e.g. ``{"Klaw": ["claw"]}``. Terms under five letters are
+    instead of it, e.g. ``{"Klaw": ["claw"]}``. Terms under four letters are
     only matched through these spellings. Every key must be one of the terms
     passed as ``vocabulary=`` in the same call. ``boost`` is nats per term
     piece; None keeps the family default, 0 turns rescoring off.
+    ``spelling_boost`` is the per-piece boost used instead when a span is
+    exactly one of the term's ``sounds_like`` spellings; None uses ``boost``.
 
     With stream(), pass it as ``run_family=`` (``family=`` is the stream
     slot)."""
@@ -935,8 +938,10 @@ class ParakeetVocabularyOptions(FamilyExtension):
     _init = "transcribe_parakeet_vocabulary_ext_init"
 
     def __init__(self, *, boost: float | None = None,
-                 sounds_like: "dict[str, Sequence[str]] | None" = None):
+                 sounds_like: "dict[str, Sequence[str]] | None" = None,
+                 spelling_boost: float | None = None):
         self.boost = boost
+        self.spelling_boost = spelling_boost
         self.sounds_like = dict(sounds_like or {})
         self._terms: list = []
 
@@ -952,6 +957,8 @@ class ParakeetVocabularyOptions(FamilyExtension):
     def _apply(self, ext) -> None:
         if self.boost is not None:
             ext.boost = float(self.boost)
+        if self.spelling_boost is not None:
+            ext.spelling_boost = float(self.spelling_boost)
         index = {t: i for i, t in enumerate(self._terms)}
         spellings, owners = [], []
         for term, alts in self.sounds_like.items():

@@ -4137,6 +4137,7 @@ extern "C" void transcribe_parakeet_vocabulary_ext_init(struct transcribe_parake
     p->ext.size = sizeof(*p);
     p->ext.kind = TRANSCRIBE_EXT_KIND_PARAKEET_VOCABULARY;
     p->boost    = -1.0f;  // family default
+    p->spelling_boost = -1.0f;  // same as boost
 }
 
 extern "C" void transcribe_parakeet_buffered_stream_ext_init(struct transcribe_parakeet_buffered_stream_ext * p) {

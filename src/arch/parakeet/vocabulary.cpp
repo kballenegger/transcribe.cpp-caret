@@ -205,6 +205,7 @@ transcribe_status compile_vocabulary(const Tokenizer &             tok,
         }
     }
     out.boost = (ext != nullptr && ext->boost >= 0.0f) ? ext->boost : k_vocab_default_boost;
+    out.spelling_boost = (ext != nullptr && ext->spelling_boost >= 0.0f) ? ext->spelling_boost : out.boost;
     if (params->vocabulary == nullptr || params->n_vocabulary <= 0 || out.boost <= 0.0f) {
         return TRANSCRIBE_OK;
     }

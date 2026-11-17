@@ -79,6 +79,8 @@ struct VocabularySpelling {
 
 struct VocabularyBias {
     float                           boost = 0.0f;
+    // caret: per-piece boost for a span that is exactly a listed spelling.
+    float                           spelling_boost = 0.0f;
     std::vector<VocabularyTerm>     terms;
     std::vector<VocabularySpelling> spellings;
 
