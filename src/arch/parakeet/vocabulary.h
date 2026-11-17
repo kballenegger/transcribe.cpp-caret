@@ -60,8 +60,9 @@ constexpr int   k_vocab_max_window_frames = 96;
 constexpr int   k_vocab_window_lead       = 4;  // frames before the span's first token
 constexpr int   k_vocab_window_tail       = 6;  // frames after its last
 // Shortest term (in letters) matched by sound alone; shorter terms are
-// matched only through their sounds-like spellings.
-constexpr int   k_vocab_min_fuzzy_letters = 5;
+// matched only through their sounds-like spellings. caret: 4, so four-letter
+// names (Klaw, Feke) are checked when misheard as claw or Fiki; upstream is 5.
+constexpr int   k_vocab_min_fuzzy_letters = 4;
 constexpr float k_vocab_default_boost = 2.5f;  // nats per term piece; see Hex docs/research/vocabulary-boost-results.md
 
 struct VocabularyTerm {

@@ -90,6 +90,16 @@ int main() {
         check(has(cs, 1, 2, 0) && cs.front().rank == 0.0f, "a sounds-like spelling matches first");
     }
     {
+        // Four-letter terms match by sound (caret): one letter off, or the
+        // same consonants.
+        const auto b = bias({ "Klaw", "Feke" });
+        const auto cs = pv::find_vocabulary_candidates(words({ "ask", "claw", "and", "Fiki" }), b);
+        check(has(cs, 1, 2, 0), "claw is a candidate for Klaw");
+        check(has(cs, 3, 4, 1), "Fiki is a candidate for Feke");
+        check(pv::find_vocabulary_candidates(words({ "we", "went", "to", "the", "store" }), b).empty(),
+              "ordinary words are not four-letter candidates");
+    }
+    {
         // Case alone is not rescored; a split is.
         const auto b = bias({ "OpenCode", "Effect" });
         check(pv::find_vocabulary_candidates(words({ "an", "effect", "here" }), b).empty(), "case-only difference");
